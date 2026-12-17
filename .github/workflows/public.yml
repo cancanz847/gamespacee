@@ -15,27 +15,57 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Find Flutter project
+        shell: bash
+        run: |
+          set -e
+          echo "Repository files:"
+          ls -la
+          APP_DIR=""
+          while IFS= read -r file; do
+            candidate="${file%/pubspec.yaml}"
+            if [ -f "$candidate/lib/main.dart" ]; then
+              APP_DIR="$candidate"
+              break
+            fi
+          done < <(find . -name pubspec.yaml -not -path '*/.dart_tool/*' -not -path '*/build/*')
+          if [ -z "$APP_DIR" ]; then
+            echo "::error::Flutter source not found. Repository must contain pubspec.yaml and lib/main.dart in the same folder. Upload/extract the CANZ GAME SPACE Flutter source project first."
+            find . -name pubspec.yaml -not -path '*/.dart_tool/*' -not -path '*/build/*' -print || true
+            find . -path '*/lib/main.dart' -not -path '*/.dart_tool/*' -not -path '*/build/*' -print || true
+            exit 1
+          fi
+          APP_DIR="${APP_DIR#./}"
+          [ -n "$APP_DIR" ] || APP_DIR="."
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+          echo "Using Flutter project directory: $APP_DIR"
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
-      - name: Preserve CANZ app files
+      - name: Check CANZ app source
+        shell: bash
         run: |
-          cp lib/main.dart /tmp/canz-main.dart
-          cp pubspec.yaml /tmp/canz-pubspec.yaml
+          cd "$APP_DIR"
+          test -s lib/main.dart
+          grep -q "CANZ" lib/main.dart || echo "::warning::No CANZ text found in lib/main.dart; verify the source."
+          sed -n '1,35p' lib/main.dart
 
-      - name: Generate Android project files
-        run: flutter create --platforms=android --org com.canz.gamespace --project-name canz_game_space .
-
-      - name: Restore CANZ app source
+      - name: Generate Android platform files if missing
+        shell: bash
         run: |
-          cp /tmp/canz-main.dart lib/main.dart
-          cp /tmp/canz-pubspec.yaml pubspec.yaml
+          cd "$APP_DIR"
+          if [ ! -d android ]; then
+            flutter create --platforms=android --org com.canz.gamespace --project-name canz_game_space .
+          fi
 
       - name: Add overlay permission
+        shell: bash
         run: |
+          cd "$APP_DIR"
           python3 - <<'PY'
           from pathlib import Path
           p = Path("android/app/src/main/AndroidManifest.xml")
@@ -43,19 +73,28 @@ jobs:
           permission = '<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>'
           if permission not in s:
               marker = '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
-              s = s.replace(marker, marker + '\n    ' + permission, 1)
+              if marker not in s:
+                  raise SystemExit("Could not find Android manifest root element")
+              s = s.replace(marker, marker + '\\n    ' + permission, 1)
               p.write_text(s)
           PY
 
       - name: Get dependencies
-        run: flutter pub get
+        shell: bash
+        run: |
+          cd "$APP_DIR"
+          flutter pub get
 
-      - name: Build release APK
-        run: flutter build apk --release --target-platform android-arm64
+      - name: Build ARM64 release APK
+        shell: bash
+        run: |
+          cd "$APP_DIR"
+          flutter build apk --release --target-platform android-arm64
 
       - name: Validate APK
+        shell: bash
         run: |
-          APK="build/app/outputs/flutter-apk/app-release.apk"
+          APK="$APP_DIR/build/app/outputs/flutter-apk/app-release.apk"
           test -s "$APK"
           unzip -t "$APK"
           ls -lh "$APK"
@@ -64,6 +103,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: canz-game-space-release
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: ${{ env.APP_DIR }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30
